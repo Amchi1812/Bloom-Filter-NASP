@@ -1,0 +1,443 @@
+\documentclass[acmsmall,review,screen]{acmart}
+
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{listings}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc}
+
+\lstset{language=Python, basicstyle=\ttfamily\scriptsize, columns=fullflexible,
+  keepspaces=true, frame=lines, framesep=3pt, xleftmargin=4pt, xrightmargin=4pt,
+  commentstyle=\color{gray}, keywordstyle=\color{black}\bfseries, showstringspaces=false,
+  aboveskip=4pt, belowskip=4pt}
+
+\setcopyright{none}
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\acmYear{2026}
+\acmMonth{12}
+
+\AtBeginDocument{\renewcommand{\refname}{Literatura}}
+\begin{document}
+
+\title{Naučeni Bloomovi filteri: eksperimentalna provjera tvrdnji iz literature i izmjena PLBF-a}
+
+\author{Amer Zec}
+\affiliation{%
+  \institution{Univerzitet u Sarajevu, Elektrotehnički fakultet}
+  \country{Bosna i Hercegovina}}
+\author{Amina Bećirević}
+\affiliation{%
+  \institution{Univerzitet u Sarajevu, Elektrotehnički fakultet}
+  \country{Bosna i Hercegovina}}
+
+\renewcommand{\shortauthors}{Zec i Bećirević}
+
+\begin{abstract}
+Naučeni Bloomovi filteri ispred klasičnog Bloomovog filtera postavljaju model mašinskog učenja koji procjenjuje pripada li element skupu, a manji \emph{backup} filter čuva elemente koje model promaši, tako da nema lažno negativnih odgovora. Na javnom skupu od 631~179 URL-ova, gdje filter predstavlja 208~032 zlonamjerna URL-a, eksperimentalno poredimo kako tri konstrukcije iz literature koriste isti model: osnovni naučeni filter, LBF (Kraska i sar., 2018), sandwich (Mitzenmacher, 2018) i particionisani naučeni filter, PLBF (Vaidya i sar., 2021). Model biramo na validacijskom skupu po ukupnoj memoriji; izabrana je logistička regresija nad znakovnim n-gramima (16~KiB, AUC 0,950 na testu). Pri ciljanom FPR-u od 1\,\% klasični filter troši 9,59, LBF 6,45, sandwich 6,22, a PLBF 4,81 bita po ključu; pri 0,1\,\% redom 14,38, 12,82, 11,01 i 9,13 bita po ključu, uz izmjereni FPR na testu blizu ciljanog. Cijena je vrijeme: pojedinačni upit kroz LBF traje 193,7~$\mu$s naspram 6,7~$\mu$s. Kada stižu phishing URL-ovi kojih nema na listi, izmjereni FPR naučenih filtera raste na 8,2--10,2\,\% pri ciljanih 1\,\%, a klasičnog ostaje 1,0\,\%. Na kraju uvodimo PLBF+, našu izmjenu PLBF-a: broj regiona se bira na validaciji, a bitovi se spremaju pakovano. PLBF+ pri FPR-u 1\,\% troši 4,54 umjesto 4,81 bita po ključu, a stvarna memorija u Pythonu pada sa 881,4 na 132,4~KiB.
+\end{abstract}
+
+\keywords{Bloomov filter, naučeni Bloomov filter, PLBF, sandwich, mašinsko učenje, zlonamjerni URL-ovi}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\section{Uvod}
+
+Provjera pripadnosti skupu jedan je od najčešćih zadataka u računarskim sistemima: preglednik provjerava je li adresa na listi zlonamjernih stranica, baza podataka provjerava postoji li ključ prije skupog čitanja s diska. Bloomov filter \cite{bloom1970} rješava taj zadatak u vrlo malo memorije: skup predstavlja nizom bitova, nema lažno negativnih odgovora, a lažno pozitivne daje sa zadanom vjerovatnoćom. Klasični filter, međutim, ne koristi nikakvo znanje o tome kako elementi skupa izgledaju. Naučeni Bloomovi filteri \cite{kraska2018, mitzenmacher2018, vaidya2021} to znanje uzimaju iz modela mašinskog učenja: ako model dobro razlikuje zlonamjerne URL-ove od bezopasnih, filter mora pamtiti samo one koje model ne prepozna.
+
+Literatura nudi više načina da se isti model iskoristi: jedan prag nad \emph{score}-om modela \cite{kraska2018}, dodatni filter ispred modela \cite{mitzenmacher2018} i podjelu skale \emph{score}-a na regione s različitim stopama greške \cite{vaidya2021}. Mi ne predlažemo novi algoritam. Cilj je da na javnom skupu podataka izmjerimo koja konstrukcija najbolje koristi isti model, pod kojim uslovima i uz koju cijenu, te da implementiramo i izmjerimo jednu izmjenu najbolje konstrukcije. Postavljamo sljedeća istraživačka pitanja; F označava ciljani FPR (stopu lažno pozitivnih):
+\begin{itemize}
+  \item \textbf{P1:} Za koje F, od 0,1\,\% do 5\,\%, LBF troši manje bita po ključu od klasičnog filtera, kada se u memoriju uračuna i model?
+  \item \textbf{P2:} Koliko bita po ključu sandwich štedi u odnosu na LBF pri niskom F?
+  \item \textbf{P3:} Troši li PLBF najmanje bita po ključu od sve četiri strukture za svaki F?
+  \item \textbf{P4:} Koliko puta je upit kroz naučeni filter sporiji od upita u klasični filter i koja faza upita tome najviše doprinosi?
+  \item \textbf{P5:} Koliko puta izmjereni FPR naučenih filtera prelazi ciljani kada upiti dolaze iz nove raspodjele (phishing URL-ovi kojih nema na listi)?
+  \item \textbf{P6:} Koliko teorijske i stvarne memorije štedi naša izmjena PLBF+ u odnosu na PLBF, i uz koju cijenu u vremenu?
+\end{itemize}
+
+\textbf{Doprinos rada} je (i) empirijska provjera tri konstrukcije iz literature na istom modelu i istim podacima, sa strogom podjelom na trening, validaciju i test, te mjerenjem memorije, FPR-a, vremena i otpornosti na novu raspodjelu upita; (ii) implementacijska izmjena PLBF-a (PLBF+) i njeno mjerenje. Poglavlje~\ref{sec:literatura} daje pregled literature, poglavlje~\ref{sec:metod} opisuje konstrukcije, implementaciju i metodologiju, poglavlje~\ref{sec:rezultati} rezultate, a poglavlja~\ref{sec:diskusija} i~\ref{sec:zakljucak} diskusiju i zaključak.
+
+% ---------------------------------------------------------------------------
+\section{Pregled literature}
+\label{sec:literatura}
+
+\textbf{Klasični filter.} Bloomov filter je niz od $m$ bitova i $k$ hash funkcija. Dodavanje elementa postavlja $k$ bitova na 1, a upit odgovara „možda prisutan“ ako su svi jednaki 1, inače „sigurno nije prisutan“ \cite{bloom1970}. Za $n$ elemenata i ciljani FPR $F$ potrebno je
+\begin{equation}
+  m = \frac{n \ln(1/F)}{(\ln 2)^2} \approx 1{,}44\, n \log_2\frac{1}{F} \ \text{bita},
+  \label{eq:m}
+\end{equation}
+uz optimalan $k = (m/n)\ln 2$. Za $F = 1\,\%$ to je oko 9,6 bita po elementu, bez obzira na podatke. Dvostruko hashiranje $g_i(x) = h_1(x) + i\,h_2(x) \bmod m$ zamjenjuje $k$ nezavisnih funkcija bez gubitka tačnosti. Pregled pola stoljeća razvoja oblasti daje \cite{gagniuc2025}.
+
+\textbf{Naučeni filteri.} Kraska i saradnici \cite{kraska2018} prvi su pokazali da model može preuzeti dio posla filtera: na 1,7 miliona URL-ova, s rekurentnom mrežom nad znakovima od 0,026~MB, naučeni filter je pri FPR-u 1\,\% bio 36\,\% manji od klasičnog. Mitzenmacher \cite{mitzenmacher2018} je dao formalni model takvih filtera, pokazao da je dio memorije isplativo premjestiti u filter \emph{ispred} modela (sandwich) i upozorio da garancija FPR-a naučenog filtera važi samo za upite iz iste raspodjele kao podaci na kojima je prag izabran. Dai i Shrivastava \cite{dai2020} prvi koriste više regiona \emph{score}-a umjesto jednog praga (Ada-BF), a Vaidya i saradnici \cite{vaidya2021} to formulišu kao problem optimizacije i rješavaju ga dinamičkim programiranjem (PLBF). PLBF je danas polazna tačka novijih radova: Sato i Matsui ubrzavaju njegovu konstrukciju \cite{sato2024fast} i predlažu kaskadu modela i filtera koja bira ravnotežu između veličine modela i filtera \cite{sato2025clbf}, Lin i Chen kombinuju dva modela \cite{lin2025}, a Fidalgo i Ye primjenjuju naučene filtere u LSM-stablima baza podataka \cite{fidalgo2025}.
+
+Tabela~\ref{tab:literatura} poredi radove po tome kako koriste \emph{score} modela i šta mjere. Zajedničko svim radovima je da memoriju porede pri istom ciljanom FPR-u i da veličinu modela računaju u memoriju. Manje su zastupljeni vrijeme upita po fazama, stvarna (a ne teorijska) memorija i ponašanje pri novoj raspodjeli upita; ta tri aspekta mjerimo pored same memorije.
+
+\begin{table}[t]
+  \caption{Pregled srodnih radova: kako koriste \emph{score} modela i šta mjere.}
+  \label{tab:literatura}
+  \footnotesize
+  \begin{tabular}{@{}p{2.55cm}p{4.1cm}p{5.2cm}@{}}
+    \toprule
+    Rad & Kako koristi \emph{score} & Šta mjeri / glavni nalaz \\
+    \midrule
+    Bloom 1970 \cite{bloom1970} & ne koristi model & memorija pri ciljanom FPR-u, izraz~\eqref{eq:m} \\
+    Kraska i sar., SIGMOD 2018 \cite{kraska2018} & jedan prag $\tau$ + backup filter & memorija pri FPR 1\,\%: 36\,\% manje od klasičnog \\
+    Mitzenmacher, NeurIPS 2018 \cite{mitzenmacher2018} & jedan prag + početni filter (sandwich) & analitički uslovi uštede; FPR zavisi od raspodjele upita \\
+    Dai i Shrivastava, NeurIPS 2020 \cite{dai2020} & više regiona, različit broj hash funkcija & FPR i memorija manji od LBF-a i sandwicha \\
+    Vaidya i sar., ICLR 2021 \cite{vaidya2021} & $k$ regiona, optimalne stope $f_i$ & memorija pri istom FPR-u manja od sandwicha i Ada-BF \\
+    Sato i Matsui, 2024 \cite{sato2024fast} & kao PLBF & vrijeme konstrukcije PLBF-a \\
+    Sato i Matsui, 2025 \cite{sato2025clbf} & kaskada modela i filtera & ravnoteža veličine modela i filtera, vrijeme odbijanja upita \\
+    Lin i Chen, ICML 2025 \cite{lin2025} & kombinacija dva modela & memorija pri istom FPR-u \\
+    \midrule
+    Ovaj rad & LBF, sandwich, PLBF i PLBF+ na istom modelu & bita po ključu, izmjereni FPR, vrijeme po fazama, FPR pri novoj raspodjeli upita, stvarna memorija \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Metodologija}
+\label{sec:metod}
+
+\subsection{Konstrukcije koje poredimo}
+Neka je $K$ skup ključeva (zlonamjerni URL-ovi) i neka model za svaki URL $x$ daje \emph{score} $s(x) \in [0,1]$, procjenu da $x$ pripada skupu $K$. Sve tri konstrukcije (slika~\ref{fig:sheme}) koriste isti model i garantuju nula lažno negativnih odgovora, jer svaki ključ koji model ne prihvati završava u nekom Bloomovom filteru.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[
+      kut/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.75cm, inner sep=3pt},
+      mod/.style={kut, fill=orange!15},
+      bf/.style={kut, fill=blue!8},
+      odg/.style={font=\footnotesize, align=center},
+      str/.style={-{Stealth[length=1.8mm]}, thick},
+      lab/.style={font=\scriptsize, midway}]
+    \node[font=\footnotesize\bfseries, anchor=west] at (-0.4,0.9) {(a) LBF \cite{kraska2018}};
+    \node[odg] (x1) at (0,0) {$x$};
+    \node[mod, right=0.5cm of x1] (m1) {model\\$s(x) \ge \tau$?};
+    \node[odg, right=0.9cm of m1, yshift=0.45cm] (d1) {„prisutan“};
+    \node[bf, right=0.9cm of m1, yshift=-0.55cm] (b1) {backup filter\\(ključevi s $s<\tau$)};
+    \draw[str] (x1) -- (m1);
+    \draw[str] (m1.east) -- node[lab, above]{da} (d1.west);
+    \draw[str] (m1.east) -- node[lab, below]{ne} (b1.west);
+    \node[font=\footnotesize\bfseries, anchor=west] at (-0.4,-1.6) {(b) Sandwich \cite{mitzenmacher2018}};
+    \node[odg] (x2) at (0,-2.5) {$x$};
+    \node[bf, right=0.5cm of x2] (p2) {početni filter\\(svi ključevi)};
+    \node[mod, right=0.6cm of p2] (m2) {model\\$s(x) \ge \tau$?};
+    \node[odg, right=0.7cm of m2, yshift=0.45cm] (d2) {„prisutan“};
+    \node[bf, right=0.7cm of m2, yshift=-0.55cm] (b2) {backup filter};
+    \draw[str] (x2) -- (p2);
+    \draw[str] (p2) -- node[lab, above]{prošao} (m2);
+    \draw[str] (m2.east) -- node[lab, above]{da} (d2.west);
+    \draw[str] (m2.east) -- node[lab, below]{ne} (b2.west);
+    \node[font=\footnotesize\bfseries, anchor=west] at (-0.4,-4.1) {(c) PLBF \cite{vaidya2021}};
+    \node[odg] (x3) at (0,-5.4) {$x$};
+    \node[mod, right=0.5cm of x3] (m3) {model\\region po $s(x)$};
+    \node[bf, right=0.9cm of m3, yshift=0.75cm] (r1) {region 1: filter, stopa $f_1$};
+    \node[odg, right=0.9cm of m3, yshift=0.05cm] (r2) {$\vdots$};
+    \node[odg, right=0.9cm of m3, yshift=-0.7cm] (rk) {region $k$: $f_k = 1$, „prisutan“};
+    \draw[str] (x3) -- (m3);
+    \draw[str] (m3.east) -- (r1.west);
+    \draw[str] (m3.east) -- (rk.west);
+  \end{tikzpicture}
+  \caption{Tri naučena filtera. Narandžasto: model, plavo: klasični Bloomovi filteri.}
+  \label{fig:sheme}
+\end{figure}
+
+\textbf{LBF} \cite{kraska2018} bira prag $\tau$: za $s(x) \ge \tau$ odgovor je „prisutan“, inače se pita backup filter s ključevima čiji je \emph{score} ispod $\tau$. Ako je $F_p(\tau)$ udio bezopasnih URL-ova koje model prihvati, a $f_b$ stopa backup filtera, ukupni FPR je
+\begin{equation}
+  F = F_p(\tau) + \bigl(1 - F_p(\tau)\bigr) f_b .
+  \label{eq:lbf}
+\end{equation}
+\textbf{Sandwich} \cite{mitzenmacher2018} dodaje početni filter sa svim ključevima i stopom $f_1$, pa je $F = f_1 \bigl(F_p(\tau) + (1 - F_p(\tau)) f_2\bigr)$. Za $f_1 = 1$ svodi se na LBF; obje konstrukcije koriste istu mrežu pragova, pa sandwich ne može biti lošiji od LBF-a. \textbf{PLBF} \cite{vaidya2021} dijeli skalu \emph{score}-a na $k$ regiona; ako je $g_i$ udio ključeva, a $h_i$ udio bezopasnih URL-ova u regionu $i$, optimalne stope su $f_i = \min(1, g_i/(\lambda h_i))$, gdje se $\lambda$ bira tako da je $\sum_i h_i f_i = F$. Granice regiona biraju se dinamičkim programiranjem nad $N = 100$ segmenata, a regioni s $f_i = 1$ nemaju filter. U našoj osnovnoj verziji broj regiona je fiksan, $k = 6$. Za svaku konstrukciju i svaki $F$ parametri ($\tau$, $f_1$, $f_2$, regioni) biraju se tako da ukupna memorija, filteri plus model, bude najmanja.
+
+\subsection{PLBF+: naša izmjena}
+\label{sec:plbfplus}
+PLBF+ mijenja dvije stvari, obje u istom kodu PLBF-a:
+\begin{enumerate}
+  \item \textbf{Broj regiona $k$ se bira.} Za $k = 1, \dots, 60$ izračuna se memorija filtera na validaciji i bira se \emph{najmanji} $k$ čija je memorija najviše 1\,\% iznad najmanje. Ne biramo apsolutni minimum: memorija opada s $k$ i zasiti se, a sa sve užim regionima procjene $g_i$ i $h_i$ počivaju na sve manje URL-ova. Tada izmjereni FPR na testu može sve više odstupati od ciljanog.
+  \item \textbf{Pakovani bitovi.} NumPy niz tipa \texttt{bool} troši jedan bajt po bitu, pa je stvarna memorija filtera osam puta veća od teorijske. PLBF+ sprema 8 bitova u jedan bajt (\texttt{np.uint8}); pozicije i odgovori ostaju identični, što provjerava automatski test.
+\end{enumerate}
+Isječak koda prije i poslije izmjene:
+\begin{lstlisting}
+# PRIJE: bool niz, 1 bajt po bitu; PLBF s fiksnim k = 6
+self.bits = np.zeros(self.m, dtype=np.bool_)
+def upit(self, h1, h2):
+    return self.bits[self._pozicije(h1, h2)].all(axis=1)
+
+# POSLIJE: PakovaniBloomFilter, 8 bitova u bajtu; PLBF+ bira k
+self.bits = np.zeros((self.m + 7) // 8, dtype=np.uint8)
+def upit(self, h1, h2):
+    p = self._pozicije(h1, h2)
+    return ((self.bits[p >> 3] >> (p & 7)) & 1).astype(bool).all(axis=1)
+
+memorija = {k: rjesenje(k).bita for k in range(1, 61)}      # na validaciji
+granica = min(memorija.values()) * 1.01
+k = min(k for k, m in memorija.items() if m <= granica)
+\end{lstlisting}
+
+\subsection{Skup podataka}
+Koristimo javni skup \emph{Malicious URLs Dataset} \cite{kaggle_urls} (licenca CC0), sastavljen djelimično od skupa ISCX-URL-2016 \cite{iscx2016}, sa 651~191 URL-om u četiri kategorije. Bezopasni URL-ovi u skupu gotovo nikad ne počinju sa \texttt{http://}, a defacement URL-ovi gotovo uvijek, pa bi model tu prečicu naučio umjesto stvarnih osobina URL-a. Zato sa svih URL-ova uklanjamo shemu i početno \texttt{www.}, a zatim duplikate i 4~047 URL-ova koji nakon toga imaju različite oznake (tabela~\ref{tab:podaci}). Isti tip podataka koriste i \cite{kraska2018, vaidya2021, sato2024fast}, ali s drugačijim čišćenjem i osobinama, pa apsolutne brojke nisu direktno uporedive.
+
+\begin{table}[h]
+  \caption{Skup podataka nakon čišćenja; $a$ / $b$ / $c$ su trening / validacija / test.}
+  \label{tab:podaci}
+  \small
+  \begin{tabular}{@{}lrl@{}}
+    \toprule
+    Kategorija & URL-ova & Uloga \\
+    \midrule
+    defacement, phishing, malware & 95~308, 89~131, 23~593 & ključevi $K$ (u E3: phishing je nova vrsta upita) \\
+    \quad ključevi ukupno & 208~032 & 124~819 / 41~606 / 41~607 \\
+    benign & 423~147 & bezopasni: 253~888 / 84~629 / 84~630 \\
+    \midrule
+    ukupno (od 651~191 u fajlu) & 631~179 & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Podjela, model i mjere}
+\textbf{Podjela 60/20/20.} Ključevi i bezopasni URL-ovi dijele se nasumično, s jednim fiksnim seedom (42) i bez preklapanja, na trening, validaciju i test. Trening služi samo za treniranje modela. Validacija služi samo za izbor modela, pragova, PLBF regiona i broja regiona $k$; provjeravamo i da izabrani prag nije na rubu mreže kandidata. Test služi samo za konačne metrike. Filteri se ipak grade nad \emph{svim} ključevima iz $K$, jer filter mora predstavljati cijeli skup \cite{kraska2018}.
+
+\textbf{Model.} Model je u ovom radu komponenta, a ne predmet istraživanja: sve konstrukcije koriste isti model, pa njihovo poređenje ne zavisi od toga koliko je model optimiziran. Model ipak mora biti mnogo manji od klasičnog filtera (243,4~KiB pri FPR-u 1\,\%), dovoljno tačan i brz. Zato biramo između šest kandidata koji pokrivaju raspon od vrlo malog do prevelikog modela: logistička regresija nad 46 leksičkih osobina URL-a (dužine dijelova URL-a, broj specijalnih znakova i cifara, entropija, prisustvo sumnjivih riječi i ekstenzija), Random Forest s 10 stabala dubine 8 (RF~10$\times$8, isti tip modela kao u PLBF radu) i s 30 stabala dubine 14 (RF~30$\times$14), te logistička regresija nad znakovnim 3- i 4-gramima s $2^{12}$, $2^{14}$ i $2^{16}$ osobina, kao jeftina zamjena za model nad znakovima iz \cite{kraska2018}. Hiperparametri su fiksirani prema memorijskom budžetu i nisu dodatno optimizirani. Pravilo izbora zadano je unaprijed: najmanja ukupna memorija PLBF-a (model plus filteri) pri FPR-u 1\,\%, procijenjena samo na validacijskom skupu.
+
+\textbf{Mjere.} Za $F \in \{0{,}1;\ 0{,}2;\ 0{,}5;\ 1;\ 2;\ 5\}\,\%$ mjerimo: ukupnu teorijsku memoriju u \textbf{bitima po ključu} (filteri po izrazu~\eqref{eq:m}, model po pravilu 32 bita po koeficijentu i 128 bita po čvoru stabla), \textbf{izmjereni FPR} na 84~630 testnih bezopasnih URL-ova, broj lažno negativnih (u svim mjerenjima 0), \textbf{AUC}, \textbf{TPR} i \textbf{FPR modela} na pragu $\tau$, \textbf{vrijeme upita} kao medijanu više ponavljanja (7 za 1~000 pojedinačnih upita, 5 za paket od 84~630 upita) te \textbf{stvarnu memoriju} u Pythonu (\texttt{nbytes} bit-nizova i dužina \texttt{pickle} serijalizacije modela). Implementacija je u Pythonu (NumPy, scikit-learn \cite{pedregosa2011}, mmh3); 11 automatskih testova provjerava, između ostalog, podjelu 60/20/20, nula lažno negativnih za sve konstrukcije i identične odgovore pakovanog filtera. Cijeli niz eksperimenata traje oko 3 minute; kod, rezultati i ovaj izvještaj dostupni su na \url{https://github.com/Amchi1812/Bloom-Filter-NASP}.
+
+% ---------------------------------------------------------------------------
+\section{Rezultati}
+\label{sec:rezultati}
+
+\subsection{E0: izbor modela i kako model pomaže filteru}
+
+Tabela~\ref{tab:modeli} i slika~\ref{fig:odabir} prikazuju kandidate. Tačniji model nije nužno bolji: logistička regresija nad $2^{16}$ n-grama ima najveći AUC (0,984), ali sama zauzima 256,0~KiB, pa je ukupna memorija 312,2~KiB, više od klasičnog filtera; RF~30$\times$14 je s 1752,3~KiB sedam puta veći od cijelog klasičnog filtera. Po zadanom pravilu izabrana je logistička regresija nad $2^{12}$ n-grama: model od 16,0~KiB i ukupno 122,6~KiB na validaciji. Svi ostali eksperimenti koriste samo taj model.
+
+\begin{table}[h]
+  \caption{E0: kandidati za model. AUC i ukupna memorija PLBF-a pri FPR-u 1\,\% procijenjeni su na validaciji; veličina modela je teorijska i kao \texttt{pickle}.}
+  \label{tab:modeli}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    Model & AUC & Model (KiB) & \texttt{pickle} (KiB) & Treniranje (s) & PLBF ukupno (KiB) \\
+    \midrule
+    LR (46 osobina) & 0,835 & 0,5 & 2,5 & 4,3 & 174,3 \\
+    RF 10$\times$8 & 0,900 & 51,4 & 261,1 & 0,7 & 178,1 \\
+    RF 30$\times$14 & 0,941 & 1752,3 & 8771,5 & 2,5 & 1854,8 \\
+    \textbf{LR n-grami $2^{12}$} & \textbf{0,950} & \textbf{16,0} & \textbf{33,2} & \textbf{12,3} & \textbf{122,6} \\
+    LR n-grami $2^{14}$ & 0,975 & 64,0 & 129,2 & 12,4 & 136,8 \\
+    LR n-grami $2^{16}$ & 0,984 & 256,0 & 513,2 & 12,7 & 312,2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{slike/e0_odabir_modela.pdf}
+  \caption{E0: ukupna memorija PLBF-a pri FPR-u 1\,\% za svaki kandidat (narandžasto: model, zeleno: filteri), procijenjena na validaciji. Isprekidana linija je klasični filter. Izabrani model je istaknut.}
+  \label{fig:odabir}
+\end{figure}
+
+Na testnom skupu izabrani model ima AUC 0,950. Slika~\ref{fig:score} pokazuje zašto model štedi memoriju: većina bezopasnih URL-ova ima nizak \emph{score}, a velik dio zlonamjernih visok; ljubičasto je područje preklapanja, gdje obje grupe imaju URL-ove s istim \emph{score}-om. Ključeve desno od praga $\tau$ model preuzima sam, a samo oni lijevo od njega idu u backup filter. Pri $\tau = 0{,}908$ (LBF, $F = 1\,\%$) model na testu prepoznaje sam 49,3\,\% ključeva (TPR), uz FPR modela od 0,56\,\%; pri $\tau = 0{,}987$ ($F = 0{,}1\,\%$) TPR pada na 23,0\,\% uz FPR modela od 0,054\,\%.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{slike/e0_raspodjela_score.pdf}
+  \caption{E0: raspodjela \emph{score}-a izabranog modela na testnom skupu. Sivo: samo bezopasni, narandžasto: samo zlonamjerni, ljubičasto: preklapanje. Donji panel je uvećan (y osa 0--5\,\%). Isprekidane linije: pragovi LBF-a.}
+  \label{fig:score}
+\end{figure}
+
+\subsection{E1: memorija naspram ciljanog FPR-a (P1--P3)}
+
+Slika~\ref{fig:e1} i tabela~\ref{tab:e1} prikazuju ukupnu memoriju i izmjereni FPR. \textbf{P1:} LBF troši manje bita po ključu od klasičnog filtera za svih šest vrijednosti $F$, od 12,82 naspram 14,38 pri 0,1\,\% do 2,98 naspram 6,24 pri 5\,\%. \textbf{P2:} pri niskom $F$ sandwich štedi u odnosu na LBF 1,81 bita po ključu pri 0,1\,\% i 1,21 pri 0,2\,\%; za $F = 5\,\%$ optimizacija bira $f_1 = 1$ i sandwich postaje identičan LBF-u. \textbf{P3:} PLBF troši najmanje bita po ključu za svaki $F$, npr. 4,81 pri 1\,\% naspram 9,59 kod klasičnog filtera.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{slike/e1_memorija_fpr.pdf}
+  \caption{E1: (a) ukupna memorija (filteri i model) u bitima po ključu; (b) izmjereni FPR na testu naspram ciljanog. Obje x ose su logaritamske.}
+  \label{fig:e1}
+\end{figure}
+
+\begin{table}[h]
+  \caption{E1: bita po ključu i izmjereni FPR na testu za tri vrijednosti ciljanog FPR-a.}
+  \label{tab:e1}
+  \small
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    & \multicolumn{2}{c}{$F = 0{,}1\,\%$} & \multicolumn{2}{c}{$F = 1\,\%$} & \multicolumn{2}{c}{$F = 5\,\%$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+    Struktura & bita/ključ & FPR (\%) & bita/ključ & FPR (\%) & bita/ključ & FPR (\%) \\
+    \midrule
+    Klasični Bloom & 14,38 & 0,111 & 9,59 & 1,02 & 6,24 & 4,96 \\
+    LBF & 12,82 & 0,103 & 6,45 & 0,99 & 2,98 & 4,98 \\
+    Sandwich & 11,01 & 0,121 & 6,22 & 1,02 & 2,98 & 4,98 \\
+    PLBF & \textbf{9,13} & 0,115 & \textbf{4,81} & 0,98 & \textbf{2,47} & 5,11 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Izmjereni FPR prati ciljani (slika~\ref{fig:e1}b): odnos izmjerenog i ciljanog je 0,98--1,11 kod klasičnog filtera i 0,95--1,21 kod naučenih filtera. Najveće odstupanje (sandwich, 0,121\,\% pri 0,1\,\%) je u granicama slučajne greške mjerenja: pri $F = 0{,}1\,\%$ na 84~630 testnih URL-ova očekuje se oko 85 lažno pozitivnih, pa je standardna greška procjene oko 11\,\%.
+
+\textbf{Zašto LBF zaostaje pri niskom FPR-u.} Tabela~\ref{tab:primjer} prikazuje parametre koje je izabrala optimizacija. Pri $F = 1\,\%$ LBF bira $\tau = 0{,}908$; model propušta 0,60\,\% validacijskih bezopasnih URL-ova, a backup filter sa stopom 0,40\,\% čuva 50,7\,\% ključeva. Pri $F = 0{,}1\,\%$ model sam mora propuštati manje od 0,1\,\%, pa prag raste na 0,987 i backup filter mora čuvati 76,9\,\% ključeva. Sandwich početnim filterom sa stopom $f_1 = 3{,}77\,\%$ unaprijed odbacuje većinu bezopasnih upita, pa model i backup filter smiju zajedno griješiti oko 2,7\,\%; prag pada na 0,790, a backup filter čuva samo 37,3\,\% ključeva. Tabela~\ref{tab:regioni} pokazuje kako PLBF pri $F = 1\,\%$ raspoređuje memoriju: najstroži filter (0,095\,\%) dobija region s 78,2\,\% bezopasnih, a samo 6,2\,\% ključeva, dok dva regiona s najvišim \emph{score}-om (19,7\,\% ključeva) nemaju filter.
+
+\begin{table}[h]
+  \caption{Parametri koje je izabrala optimizacija (memorija u KiB). $F_p$ je FPR modela na validaciji.}
+  \label{tab:primjer}
+  \small
+  \begin{tabular}{@{}llrrrrr@{}}
+    \toprule
+    $F$ & Struktura & $\tau$ & $F_p$ (\%) & Ključeva u backup filteru & Filteri & Ukupno \\
+    \midrule
+    1\,\% & LBF & 0,908 & 0,60 & 105~423 (50,7\,\%) & 147,8 & 163,8 \\
+    0,1\,\% & LBF & 0,987 & 0,05 & 160~020 (76,9\,\%) & 309,7 & 325,7 \\
+    0,1\,\% & Sandwich ($f_1 = 3{,}77\,\%$) & 0,790 & 1,65 & 77~556 (37,3\,\%) & 173,3 + 90,4 & 279,7 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[h]
+  \caption{PLBF regioni pri $F = 1\,\%$: $g_i$ i $h_i$ su udjeli ključeva i validacijskih bezopasnih URL-ova u regionu, $f_i$ stopa filtera regiona.}
+  \label{tab:regioni}
+  \small
+  \begin{tabular}{@{}rlrrrr@{}}
+    \toprule
+    Region & \emph{score} & $g_i$ (\%) & $h_i$ (\%) & $f_i$ (\%) & Filter (KiB) \\
+    \midrule
+    1 & 0,000--0,165 & 6,19 & 78,15 & 0,095 & 22,8 \\
+    2 & 0,165--0,659 & 21,98 & 18,59 & 1,43 & 49,4 \\
+    3 & 0,659--0,925 & 25,59 & 2,80 & 11,0 & 29,8 \\
+    4 & 0,925--0,990 & 26,56 & 0,43 & 74,8 & 4,1 \\
+    5--6 & 0,990--1,000 & 19,68 & 0,03 & 100 & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{E2: vrijeme upita (P4)}
+
+Slika~\ref{fig:e2} i tabela~\ref{tab:e2} prikazuju vrijeme upita za klasični filter i LBF pri $F = 1\,\%$. Pojedinačni upit kroz LBF traje 193,7~$\mu$s naspram 6,7~$\mu$s, oko 29 puta duže; najviše vremena odlazi na izračun n-grama (105,3~$\mu$s) i predikciju modela (63,0~$\mu$s), a backup filter traje koliko i klasični. Kod paketnih upita model obradi paket za 0,10~$\mu$s po URL-u, a izračun n-grama (24,2~$\mu$s) postaje gotovo cijelo vrijeme, pa je LBF oko 72 puta sporiji od klasičnog filtera (24,7 naspram 0,34~$\mu$s). Do backup filtera stiže 99,4\,\% upita, jer bezopasni URL-ovi gotovo uvijek imaju \emph{score} ispod praga. Apsolutne vrijednosti zavise od Pythona i računara, ali je odnos jasan: klasični filter radi nekoliko pristupa memoriji, a naučeni mora izračunati osobine i izvršiti model.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{slike/e2_vrijeme_upita.pdf}
+  \caption{E2: medijana vremena po upitu; LBF je razložen na faze (a) osobine, (b) model, (c) backup filter i ostali rad Pythona.}
+  \label{fig:e2}
+\end{figure}
+
+\begin{table}[h]
+  \caption{E2: medijana vremena po upitu ($\mu$s), LBF pri $F = 1\,\%$.}
+  \label{tab:e2}
+  \small
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    & Pojedinačno & Paketno (84~630) \\
+    \midrule
+    Klasični Bloom (hash i bitovi) & 6,7 & 0,34 \\
+    \midrule
+    (a) osobine URL-a (n-grami) & 105,3 & 24,21 \\
+    (b) predikcija modela & 63,0 & 0,10 \\
+    (c) backup filter (hash i bitovi) & 6,7 & 0,35 \\
+    LBF, cijeli upit & 193,7 & 24,68 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{E3: nova raspodjela upita (P5)}
+
+Lista blokiranih URL-ova sada sadrži samo defacement i malware adrese (118~901 ključ). Model iste konfiguracije trenira se na trening dijelu tih ključeva i trening bezopasnim URL-ovima, a pragovi se biraju na validaciji. Zatim stižu testni bezopasni URL-ovi i svih 89~131 phishing URL-ova, nove vrste prijetnje kojih nema na listi; kod provjerava da nijedan phishing URL nije u treningu ni u validaciji. Slika~\ref{fig:e3} pokazuje rezultat. Na bezopasnim URL-ovima sve strukture postižu ciljani FPR. Na phishing URL-ovima klasični filter i dalje ima 1,00\,\%, jer njegov FPR ne zavisi od vrste upita, dok naučeni filteri imaju 8,2\,\% (PLBF) i 10,2\,\% (LBF i sandwich), dakle 8 do 10 puta više od ciljanog. Pri $F = 0{,}1\,\%$ odnos je još veći: LBF 0,63\,\%, sandwich 1,26\,\% i PLBF 1,31\,\%, do 13 puta iznad ciljanog. Razlog je to što model phishing URL-ovima daje visok \emph{score}, jer liče na zlonamjerne URL-ove iz treninga, pa završe iznad praga ili u regionima s blagim filterom.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{slike/e3_promjena_upita.pdf}
+  \caption{E3: izmjereni FPR na testnim bezopasnim URL-ovima (sivo) i na phishing URL-ovima (u boji) pri ciljanom FPR-u 1\,\% i 0,1\,\%.}
+  \label{fig:e3}
+\end{figure}
+
+\subsection{E4: PLBF+ (P6)}
+
+Slika~\ref{fig:e4k} pokazuje memoriju filtera PLBF-a pri $F = 1\,\%$ u zavisnosti od broja regiona: memorija naglo pada do $k \approx 10$, a zatim se zasiti. PLBF+ bira $k = 19$ (99,2~KiB filtera na validaciji naspram 106,0~KiB pri $k = 6$). Tabela~\ref{tab:e4} poredi PLBF i PLBF+. Teorijska memorija PLBF+ je za svih šest vrijednosti $F$ manja, od 9,13 na 8,80 bita po ključu pri 0,1\,\% do 2,47 na 2,27 pri 5\,\%, uz izmjereni FPR koji i dalje prati ciljani; PLBF+ bira $k$ između 16 i 21.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{slike/e4_broj_regiona.pdf}
+  \caption{E4: memorija filtera PLBF-a naspram broja regiona $k$ pri FPR-u 1\,\% (validacija). Krug: naša osnovna verzija ($k = 6$); romb: izbor PLBF+.}
+  \label{fig:e4k}
+\end{figure}
+
+\begin{table}[h]
+  \caption{E4: PLBF ($k = 6$, \texttt{bool} niz) naspram PLBF+ (izabrani $k$, pakovani bitovi). Stvarna memorija uključuje model kao \texttt{pickle} (33,2~KiB).}
+  \label{tab:e4}
+  \small
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    $F$ & Struktura & $k$ & bita/ključ & FPR (\%) & Stvarno (KiB) & Izgradnja (s) & Upit ($\mu$s) \\
+    \midrule
+    0,1\,\% & PLBF & 6 & 9,13 & 0,115 & 1760,6 & 0,06 & 0,087 \\
+    0,1\,\% & PLBF+ & 16 & 8,80 & 0,115 & 240,5 & 0,17 & 0,111 \\
+    1\,\% & PLBF & 6 & 4,81 & 0,980 & 881,4 & 0,04 & 0,073 \\
+    1\,\% & PLBF+ & 19 & 4,54 & 0,989 & 132,4 & 0,16 & 0,102 \\
+    5\,\% & PLBF & 6 & 2,47 & 5,114 & 406,3 & 0,04 & 0,063 \\
+    5\,\% & PLBF+ & 21 & 2,27 & 4,971 & 74,8 & 0,15 & 0,094 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Pakovani bitovi ne mijenjaju teorijsku memoriju, ali stvarnu smanjuju oko osam puta za filtere (slika~\ref{fig:e4s}). Pri $F = 1\,\%$ stvarna memorija PLBF-a pada sa 881,4 na 132,4~KiB. Pošteno poređenje je s klasičnim filterom koji je također pakovan (243,4~KiB), a ne s njegovim \texttt{bool} nizom (1947,3~KiB). Cijena izmjene je vrijeme: izgradnja traje oko 0,16 umjesto 0,04~s, a paketni upit oko 0,10 umjesto 0,07~$\mu$s po URL-u, zbog izdvajanja bita iz bajta.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.92\linewidth]{slike/e4_stvarna_memorija.pdf}
+  \caption{E4: stvarna memorija u Pythonu pri FPR-u 1\,\%, filteri kao \texttt{bool} niz i kao pakovani bitovi; kod PLBF-a i PLBF+ dodan je model kao \texttt{pickle}.}
+  \label{fig:e4s}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Diskusija}
+\label{sec:diskusija}
+
+\textbf{Šta se potvrđuje.} Na istom modelu redoslijed je onaj koji literatura predviđa: PLBF je najefikasniji \cite{vaidya2021}, sandwich je barem jednako dobar kao LBF i pomaže najviše pri niskom FPR-u \cite{mitzenmacher2018}, a svi naučeni filteri troše manje memorije od klasičnog. Potvrđuje se i Mitzenmacherovo upozorenje: garancija FPR-a naučenog filtera važi samo za upite iz poznate raspodjele, i u E3 je pri novoj vrsti upita prekoračena do 13 puta.
+
+\textbf{Uloga modela.} Izbor modela mijenja iznos uštede, a ponekad i zaključak: ukupna memorija PLBF-a pri $F = 1\,\%$ za šest kandidata kreće se od 122,6 do 1854,8~KiB (tabela~\ref{tab:modeli}), pa je s prevelikim modelom (n-grami $2^{16}$, RF~30$\times$14) naučeni filter veći od klasičnog (243,4~KiB). Naš kriterij izbora modela koristi PLBF; to ne mijenja poređenje, jer sve konstrukcije koriste isti izabrani model, ali znači da je model prilagođen najboljoj konstrukciji.
+
+\textbf{Cijena.} Naučeni filter je višestruko sporiji (29 puta pojedinačno, 72 puta paketno), a vrijeme ne odlazi samo na model: kod n-gram modela izračun osobina je najveći trošak. Stvarna memorija zavisi i od implementacije: bez pakovanja bitova svaki filter u Pythonu troši osam puta više od teorijske memorije, a \texttt{pickle} modela je dva do pet puta veći od teorijske veličine.
+
+\textbf{Preporuka.} Tabela~\ref{tab:preporuka} sažima kada koristiti koji filter.
+
+\begin{table}[h]
+  \caption{Kada koristiti koji filter, na osnovu naših mjerenja.}
+  \label{tab:preporuka}
+  \small
+  \begin{tabular}{@{}p{6.4cm}p{5.2cm}@{}}
+    \toprule
+    Situacija & Preporuka \\
+    \midrule
+    Brzina upita je presudna ili nema malog i tačnog modela & Klasični Bloomov filter \\
+    Mali i tačan model, upiti iz poznate raspodjele & PLBF+ (PLBF s izborom $k$ i pakovanim bitovima) \\
+    Vrlo nizak FPR, a potrebna je jednostavna konstrukcija & Sandwich umjesto LBF-a \\
+    Upiti se mogu promijeniti ili ih bira napadač & Klasični filter ili varijante otporne na napad \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Ograničenja.} Koristili smo jedan skup podataka i jednu nasumičnu podjelu (jedan seed), pa ne prijavljujemo raspon preko više podjela. Hiperparametri modela nisu optimizirani, pa su apsolutne uštede procjena za razuman, a ne najbolji mogući model. PLBF koristi $N = 100$ segmenata, a pravilo izbora $k$ u PLBF+ (1\,\% od minimuma) je naš heuristički izbor. Vremena su izmjerena u Pythonu na jednom računaru i pokazuju red veličine. Kaskadni filter \cite{sato2025clbf}, kombinovanje modela \cite{lin2025} i napadački upiti nisu eksperimentalno provjereni.
+
+% ---------------------------------------------------------------------------
+\section{Zaključak}
+\label{sec:zakljucak}
+
+Na javnom skupu od 631~179 URL-ova i istom modelu (logistička regresija nad n-gramima, 16~KiB, AUC 0,950) uporedili smo tri naučena Bloomova filtera s klasičnim. Odgovori na istraživačka pitanja su:
+\begin{itemize}
+  \item \textbf{P1:} LBF troši manje memorije od klasičnog filtera za svih šest vrijednosti $F$: od 10,8\,\% manje pri 0,1\,\% do 52,1\,\% manje pri 5\,\%.
+  \item \textbf{P2:} sandwich pri $F = 0{,}1\,\%$ troši 14,1\,\% manje od LBF-a; pri $F = 5\,\%$ je identičan LBF-u.
+  \item \textbf{P3:} PLBF je najefikasniji za svaki $F$ i troši 36,5--60,4\,\% manje memorije od klasičnog filtera.
+  \item \textbf{P4:} upit kroz LBF je 29 puta (pojedinačno) i 72 puta (paketno) sporiji; najveći trošak je izračun osobina URL-a, a zatim model.
+  \item \textbf{P5:} pri novoj vrsti upita izmjereni FPR naučenih filtera je 8 do 13 puta veći od ciljanog, a klasičnog filtera ostaje na ciljanom.
+  \item \textbf{P6:} PLBF+ troši 3,7--8,0\,\% manje teorijske memorije od PLBF-a, a stvarna memorija pri $F = 1\,\%$ pada za 85\,\% (881,4 na 132,4~KiB), uz nešto sporiju izgradnju i upit.
+\end{itemize}
+Naučeni filter je, dakle, isplativ kada je model mali i tačan, a raspodjela upita stabilna; od razmatranih konstrukcija najbolje koristi model PLBF, a naša izmjena PLBF+ dodatno smanjuje i teorijsku i stvarnu memoriju. Dalji rad uključuje provjeru kaskadnog filtera \cite{sato2025clbf}, više podjela podataka i drugih skupova, te mjerenje otpornosti na napadača koji bira upite.
+
+% ---------------------------------------------------------------------------
+\section*{Napomena o korištenju AI alata}
+\begin{sloppypar}
+Projekat je vodio tim: izabrali smo temu i skup podataka, postavili istraživačka pitanja i odredili smjer rada, a nakon kontrolne prezentacije, na osnovu komentara asistentice, odlučili o svim izmjenama: obrazloženju i izboru modela, metrikama umjesto postotaka, terminologiji, prikazu preklapanja u E0 te uvođenju vlastite izmjene najbolje konstrukcije, PLBF-a. Sve eksperimente pokrenuli smo na vlastitom računaru i provjerili rezultate, a kod, metode i rezultate proučili smo kroz niz pitanja i diskusija. Kao pomoćni alat koristili smo model Claude Opus 5.5 (Anthropic): za pretragu i provjeru literature, za implementaciju koda i grafikona prema našim zahtjevima i odlukama, te za pisanje teksta izvještaja u ACM \texttt{acmart} templateu prema strukturi i izmjenama koje smo tražili. Svi brojevi i grafikoni u izvještaju potiču iz našeg pokretanja eksperimenata. Tumačenje rezultata i zaključke smo provjerili i prihvatili te snosimo punu odgovornost za sadržaj izvještaja.
+\end{sloppypar}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{reference}
+
+\end{document}

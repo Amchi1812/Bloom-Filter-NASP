@@ -1,0 +1,26 @@
+# Python okruženje i keš
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# sistemski fajlovi
+.DS_Store
+Thumbs.db
+
+# podaci: skup se preuzima s Kagglea (vidi podaci/README.md); osobine.npy je keš (~110 MB)
+podaci/*
+!podaci/README.md
+
+# LaTeX pomoćni fajlovi
+izvjestaj/*.aux
+izvjestaj/*.log
+izvjestaj/*.out
+izvjestaj/*.blg
+izvjestaj/*.fls
+izvjestaj/*.fdb_latexmk
+izvjestaj/*.synctex.gz
+
+# lokalne PDF kopije literature (zaštićene autorskim pravima)
+literatura/*.pdf
